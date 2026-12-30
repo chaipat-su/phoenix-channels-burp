@@ -1,0 +1,26 @@
+// Gradle build. ./build.sh does the same with plain javac.
+// Produces build/libs/phoenix-channels-workbench.jar
+plugins {
+    id 'java'
+}
+
+group = 'wstester'
+version = '1.0.0'
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Provided by Burp at runtime, so compileOnly (do NOT bundle it).
+    compileOnly 'net.portswigger.burp.extensions:montoya-api:2026.7'
+}
+
+jar {
+    archiveFileName = 'phoenix-channels-workbench.jar'
+}

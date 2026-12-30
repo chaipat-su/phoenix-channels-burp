@@ -1,0 +1,16 @@
+# Build artifacts
+build/
+bin/
+.gradle/
+
+# Downloaded dependency jars (build.sh re-fetches these from Maven Central)
+libs/*.jar
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+*.iml
+.vscode/
+knowledge-base/
