@@ -23,8 +23,11 @@ public final class HistoryTableModel extends AbstractTableModel {
     }
 
     /** Append new messages, then drop the oldest ones if the view is over its limit. */
-    public void addAll(List<WsEntry> added) {
-        if (added.isEmpty()) return;
+    public void addAll(List<WsEntry> incoming) {
+        if (incoming.isEmpty()) return;
+        // Copy so the caller's list can be reused, and so this model owns its data. This runs on
+        // the EDT (HistoryPanel.addAll dispatches it there), as Swing's table model requires.
+        List<WsEntry> added = new java.util.ArrayList<>(incoming);
         int first = entries.size();
         entries.addAll(added);
         chars += Retention.chars(added);

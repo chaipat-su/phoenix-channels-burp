@@ -7,6 +7,7 @@ import burp.api.montoya.core.Registration;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.proxy.ProxyWebSocketMessage;
 import burp.api.montoya.ui.editor.EditorOptions;
+import burp.api.montoya.ui.editor.RawEditor;
 import burp.api.montoya.ui.editor.WebSocketMessageEditor;
 import burp.api.montoya.websocket.BinaryMessage;
 import burp.api.montoya.websocket.Direction;
@@ -71,7 +72,7 @@ public final class RepeaterSession extends JPanel {
 
     // Auto-run on connect
     private final JCheckBox autoRun = new JCheckBox("Auto-run on connect", true);
-    private final JTextArea initSeq = new JTextArea(3, 40);
+    private final RawEditor initSeq;
 
     private final ConvModel convModel = new ConvModel();
     private final JTable convTable = new JTable(convModel);
@@ -98,6 +99,8 @@ public final class RepeaterSession extends JPanel {
         this.upgradeRequest = upgradeRequest;
         sendEditor = ctx.api.userInterface().createWebSocketMessageEditor();
         if (samplePayload != null) sendEditor.setContents(ByteArray.byteArray(samplePayload));
+        initSeq = ctx.api.userInterface().createRawEditor();
+        initSeq.setEditable(true);
         convDetail = ctx.api.userInterface().createWebSocketMessageEditor(EditorOptions.READ_ONLY);
 
         // Pre-fill the topic from the seeded frame so Send works straight away.
@@ -181,16 +184,13 @@ public final class RepeaterSession extends JPanel {
         targetRow.add(targetLabel);
 
         // On-connect script: compact, collapsed by default to save space.
-        initSeq.setRows(2);
-        initSeq.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
-        initSeq.setToolTipText("Runs once on connect, top-to-bottom. \"join user:494\" sends phx_join; "
-                + "other lines are sent as-is with {ref}/{jref} substituted.");
-        JScrollPane seqScroll = new JScrollPane(initSeq);
-        seqScroll.setPreferredSize(new Dimension(420, 50));
-        seqScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 50));
+        JComponent seqScroll = (JComponent) initSeq.uiComponent();
+        seqScroll.setPreferredSize(new Dimension(420, 70));
+        seqScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 70));
         seqScroll.setVisible(false);
         JButton scriptToggle = new JButton("On-connect script ▾");
-        scriptToggle.setToolTipText("Optional multi-step bootstrap to run on connect");
+        scriptToggle.setToolTipText("Runs once on connect, top-to-bottom. \"join user:494\" sends phx_join; "
+                + "other lines are sent as-is with {ref}/{jref} substituted.");
         scriptToggle.addActionListener(e -> {
             seqScroll.setVisible(!seqScroll.isVisible());
             scriptToggle.setText(seqScroll.isVisible() ? "On-connect script ▴" : "On-connect script ▾");
@@ -424,7 +424,7 @@ public final class RepeaterSession extends JPanel {
     /** Runs the on-connect script (or auto-joins the Topic field if the script is empty). */
     private void runOnConnect() {
         try {
-            String script = initSeq.getText().trim();
+            String script = initSeq.getContents().toString().trim();
             if (script.isEmpty()) {
                 String topic = topicField.getText().trim();
                 if (!topic.isEmpty()) joinTopic(topic);

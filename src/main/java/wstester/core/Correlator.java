@@ -2,6 +2,8 @@ package wstester.core;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -230,9 +232,14 @@ public final class Correlator {
         return s.substring(start, i);
     }
 
+    // Compiling the pattern on every call is costly when Pairs re-reads the whole history
+    // on the EDT (one call per entry). Cache one compiled pattern per field name.
+    private static final Map<String, Pattern> FIELD_PATTERNS = new ConcurrentHashMap<>();
+
     private static String valueOf(String json, String key) {
-        Matcher m = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*(\"([^\"]*)\"|[-\\w.]+)")
-                .matcher(json);
+        Pattern pattern = FIELD_PATTERNS.computeIfAbsent(key, k ->
+                Pattern.compile("\"" + Pattern.quote(k) + "\"\\s*:\\s*(\"([^\"]*)\"|[-\\w.]+)"));
+        Matcher m = pattern.matcher(json);
         if (m.find()) {
             String quoted = m.group(2);
             return quoted != null ? quoted : m.group(1);

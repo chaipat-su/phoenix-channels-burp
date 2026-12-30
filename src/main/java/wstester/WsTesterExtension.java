@@ -16,7 +16,10 @@ import javax.swing.*;
  */
 public final class WsTesterExtension implements BurpExtension {
 
-    private static final String NAME = "Phoenix Channels Workbench";
+    // Shown in Burp's Extensions list and used as the BApp Store name.
+    private static final String NAME = "Phoenix Channels Workbench - WebSocket Security Testing Suite";
+    // Kept short so the suite tab stays readable.
+    private static final String TAB_NAME = "Phoenix Channels";
 
     @Override
     public void initialize(MontoyaApi api) {
@@ -33,7 +36,7 @@ public final class WsTesterExtension implements BurpExtension {
             ui[0] = new MainUI(ctx); // fallback (shouldn't happen)
         }
 
-        api.userInterface().registerSuiteTab(NAME, ui[0].component());
+        api.userInterface().registerSuiteTab(TAB_NAME, ui[0].component());
         api.userInterface().registerContextMenuItemsProvider(new WsContextMenuProvider(ctx));
 
         // Realtime history: poll Burp's WS history and dedupe by message id.

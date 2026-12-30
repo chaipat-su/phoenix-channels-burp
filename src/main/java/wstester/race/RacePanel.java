@@ -7,6 +7,7 @@ import burp.api.montoya.core.Registration;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.proxy.ProxyWebSocketMessage;
 import burp.api.montoya.ui.editor.EditorOptions;
+import burp.api.montoya.ui.editor.RawEditor;
 import burp.api.montoya.ui.editor.WebSocketMessageEditor;
 import burp.api.montoya.websocket.BinaryMessage;
 import burp.api.montoya.websocket.TextMessage;
@@ -59,7 +60,7 @@ public final class RacePanel extends JPanel implements WsContext.RaceSink {
 
     // Multi-token (two-account) mode: one token per line; sockets use them round-robin.
     // Blank = every socket uses the target's own token (same-account burst).
-    private final JTextArea tokensArea = new JTextArea(3, 28);
+    private final RawEditor tokensEditor;
     private final JSpinner settleSpinner = new JSpinner(new SpinnerNumberModel(600, 0, 10000, 100));
     private final JSpinner collectSpinner = new JSpinner(new SpinnerNumberModel(1500, 100, 30000, 100));
 
@@ -80,6 +81,8 @@ public final class RacePanel extends JPanel implements WsContext.RaceSink {
         this.ctx = ctx;
         frameEditor = ctx.api.userInterface().createWebSocketMessageEditor();
         detail = ctx.api.userInterface().createWebSocketMessageEditor(EditorOptions.READ_ONLY);
+        tokensEditor = ctx.api.userInterface().createRawEditor();
+        tokensEditor.setEditable(true);
         targetLabel.setForeground(Palette.muted(ctx.api));
 
         JPanel top = new JPanel();
@@ -117,12 +120,12 @@ public final class RacePanel extends JPanel implements WsContext.RaceSink {
         });
         top.add(cfg);
 
-        tokensArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
-        tokensArea.setToolTipText("Two-account race: paste one ?token= value per line (account A, B, …). "
-                + "Sockets use them round-robin. Blank = every socket uses the target's token (same account).");
         JPanel tokPanel = new JPanel(new BorderLayout());
-        tokPanel.add(new JLabel("Tokens (one per line — blank = target's token):"), BorderLayout.NORTH);
-        tokPanel.add(new JScrollPane(tokensArea), BorderLayout.CENTER);
+        JLabel tokLabel = new JLabel("Tokens (one per line — blank = target's token):");
+        tokLabel.setToolTipText("Two-account race: paste one ?token= value per line (account A, B, …). "
+                + "Sockets use them round-robin. Blank = every socket uses the target's token (same account).");
+        tokPanel.add(tokLabel, BorderLayout.NORTH);
+        tokPanel.add(tokensEditor.uiComponent(), BorderLayout.CENTER);
         top.add(tokPanel);
 
         JPanel controls = new JPanel(new WrapLayout(FlowLayout.LEFT, 6, 3));
@@ -278,7 +281,7 @@ public final class RacePanel extends JPanel implements WsContext.RaceSink {
         final int collect = (Integer) collectSpinner.getValue();
 
         final List<String> tokens = new ArrayList<>();
-        for (String line : tokensArea.getText().split("\n")) {
+        for (String line : tokensEditor.getContents().toString().split("\n")) {
             String t = line.trim();
             if (!t.isEmpty()) tokens.add(t);
         }
@@ -370,7 +373,8 @@ public final class RacePanel extends JPanel implements WsContext.RaceSink {
                     try {
                         gate.await();
                         c.socket.sendTextMessage(c.sent);
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        ctx.error(e); // a failed fire on one socket shouldn't vanish silently
                     } finally {
                         done.countDown();
                     }

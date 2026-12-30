@@ -40,7 +40,7 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
 
     private volatile HttpRequest target;
     private final JLabel targetLabel = new JLabel("No target — send one from the history.");
-    private final JTextArea templateArea = new JTextArea(6, 40);
+    private RawEditor templateEditor;
     private final RawEditor payloadsEditor;
     private final JTextField markerField = new JTextField("§", 4);
     private final JSpinner delaySpinner = new JSpinner(new SpinnerNumberModel(300, 0, 60000, 50));
@@ -78,6 +78,7 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
     private WebSocketMessageEditor respView;
 
     private final List<String> liveResponses = Collections.synchronizedList(new ArrayList<>());
+    private final Object replySignal = new Object(); // notified when a reply arrives
     private volatile boolean running = false;
     private volatile Thread worker;
     private volatile ExtensionWebSocket activeSocket; // the current run's socket, so stop() can close it now
@@ -90,8 +91,8 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
 
         payloadsEditor = ctx.api.userInterface().createRawEditor();
         payloadsEditor.setEditable(true);
-        templateArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
-        templateArea.setLineWrap(true);
+        templateEditor = ctx.api.userInterface().createRawEditor();
+        templateEditor.setEditable(true);
 
         targetLabel.setForeground(Palette.muted(ctx.api));
 
@@ -177,7 +178,7 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
         tmBar.add(clearMarker);
         tmBar.add(new JLabel("— select the value to fuzz, then click Add §"));
         templatePanel.add(tmBar, BorderLayout.NORTH);
-        templatePanel.add(new JScrollPane(templateArea), BorderLayout.CENTER);
+        templatePanel.add(templateEditor.uiComponent(), BorderLayout.CENTER);
 
         JSplitPane io = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
                 titled("Message template  (marker is replaced by each payload)", templatePanel),
@@ -250,8 +251,8 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
             // Load the frame into the template so every "Send to Fuzzer" prepares a
             // fresh attack. Don't clobber the template while an attack is in flight.
             if (baseMessage != null && !baseMessage.isEmpty() && !running) {
-                templateArea.setText(baseMessage);
-                templateArea.setCaretPosition(0);
+                templateEditor.setContents(ByteArray.byteArray(baseMessage));
+                templateEditor.setCaretPosition(0);
             }
         });
     }
@@ -399,24 +400,19 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
     }
 
     /** Builds the payload list from the current source (typed list or number range). */
-    private List<String> collectPayloads() {
-        if (numbersMode()) return generateNumbers();
+    /** Build the payload list from a typed list. Strips stray CR/LF so a Windows list does not
+     *  leave a trailing "\r" inside the JSON frame (which would be invalid and dropped). */
+    static List<String> fromList(String text) {
         List<String> list = new ArrayList<>();
-        // Split on any line terminator and strip stray CR/LF: a Windows "\r\n" list leaves a
-        // trailing "\r" on each payload, which becomes a raw control char inside the JSON frame
-        // ("password":"123456\r") — invalid JSON, so the server drops the whole socket.
-        for (String raw : payloadsEditor.getContents().toString().split("\\R", -1)) {
+        for (String raw : text.split("\\R", -1)) {
             String line = raw.replace("\r", "").replace("\n", "");
             if (!line.isEmpty()) list.add(line);
         }
         return list;
     }
 
-    private List<String> generateNumbers() {
-        long from = asLong(numFrom);
-        long to = asLong(numTo);
-        long step = asLong(numStep);
-        int pad = (int) asLong(numPad);
+    /** Build the number range, capped at MAX_PAYLOADS. Pure, so it runs off the EDT. */
+    static List<String> numbers(long from, long to, long step, int pad) {
         if (step <= 0) throw new IllegalArgumentException("Step must be >= 1.");
         if (to < from) throw new IllegalArgumentException("\"to\" must be >= \"from\".");
         List<String> list = new ArrayList<>();
@@ -432,11 +428,23 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
     }
 
     private void fillList() {
-        List<String> nums;
-        try { nums = generateNumbers(); }
-        catch (IllegalArgumentException ex) { JOptionPane.showMessageDialog(this, ex.getMessage()); return; }
-        payloadType.setSelectedIndex(0); // switch to List so the box is used
-        payloadsEditor.setContents(ByteArray.byteArray(String.join("\n", nums)));
+        commitSpinners();
+        final long from = asLong(numFrom), to = asLong(numTo), step = asLong(numStep);
+        final int pad = (int) asLong(numPad);
+        // Build off the EDT: a wide range is up to MAX_PAYLOADS strings.
+        new SwingWorker<List<String>, Void>() {
+            @Override protected List<String> doInBackground() { return numbers(from, to, step, pad); }
+            @Override protected void done() {
+                try {
+                    List<String> nums = get();
+                    payloadType.setSelectedIndex(0); // switch to List so the box is used
+                    payloadsEditor.setContents(ByteArray.byteArray(String.join("\n", nums)));
+                } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    JOptionPane.showMessageDialog(FuzzerPanel.this, cause.getMessage());
+                }
+            }
+        }.execute();
     }
 
     private void start() {
@@ -456,7 +464,7 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
             return;
         }
         final boolean phoenix = phoenixMode.isSelected();
-        final String template = templateArea.getText();
+        final String template = templateEditor.getContents().toString();
         final String marker = markerField.getText().isEmpty() ? "§" : markerField.getText();
         final String topic = fzTopic.getText().trim();
         if (countOccurrences(template, marker) < 2) {
@@ -479,21 +487,14 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
                     + "Leave the field blank to join with {} (the default).");
             return;
         }
-        final List<String> payloads;
-        try {
-            payloads = collectPayloads();
-        } catch (IllegalArgumentException ex) {
-            JOptionPane.showMessageDialog(this, ex.getMessage());
-            return;
-        }
-        if (payloads.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "No payloads.");
-            return;
-        }
+        // Read the payload source on the EDT; the list is built on the worker thread so a wide
+        // Numbers range (up to MAX_PAYLOADS) does not freeze the UI.
+        final boolean numbers = numbersMode();
+        final String listText = payloadsEditor.getContents().toString();
+        final long nFrom = asLong(numFrom), nTo = asLong(numTo), nStep = asLong(numStep);
+        final int nPad = (int) asLong(numPad);
         final int delay = (int) asLong(delaySpinner);
 
-        ctx.log("Fuzzer: start — phoenix=" + phoenix + ", payloads=" + payloads.size()
-                + ", target=" + shortTarget(target));
         resultModel.clear();
         openResultsWindow(); // Intruder-style: show the attack results window
         // Make sure the previous run is fully torn down before the next one starts,
@@ -504,7 +505,6 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
         startBtn.setEnabled(false);
         stopBtn.setEnabled(true);
         progress.setMinimum(0);
-        progress.setMaximum(payloads.size());
         progress.setValue(0);
         progress.setStringPainted(true);
 
@@ -517,6 +517,22 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
                 try { prev.join(3000); } catch (InterruptedException ignored) { return; }
             }
             if (disposed) return;
+            final List<String> payloads;
+            try {
+                payloads = numbers ? numbers(nFrom, nTo, nStep, nPad) : fromList(listText);
+            } catch (IllegalArgumentException ex) {
+                finishWithError(ex.getMessage());
+                resetControls();
+                return;
+            }
+            if (payloads.isEmpty()) {
+                finishWithError("No payloads.");
+                resetControls();
+                return;
+            }
+            ctx.log("Fuzzer: start — phoenix=" + phoenix + ", payloads=" + payloads.size()
+                    + ", target=" + shortTarget(target));
+            SwingUtilities.invokeLater(() -> progress.setMaximum(payloads.size()));
             running = true;
             if (phoenix) runPhoenix(topic, template, marker, payloads, delay, joinParams);
             else runAttack(template, marker, payloads, delay);
@@ -624,15 +640,18 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
             reg = socket.registerMessageHandler(new ExtensionWebSocketMessageHandler() {
                 @Override public void textMessageReceived(TextMessage m) {
                     liveResponses.add(m.payload());
+                    signalReply();
                     ctx.log("Fuzzer[phoenix]: <<< " + truncate(m.payload(), 200));
                     logUi("<<< " + truncate(m.payload(), 240));
                 }
                 @Override public void binaryMessageReceived(BinaryMessage m) {
                     liveResponses.add("[binary " + m.payload().length() + " bytes]");
+                    signalReply();
                     logUi("<<< [binary " + m.payload().length() + " bytes]");
                 }
                 @Override public void onClose() {
                     peerClosed = true;
+                    signalReply();
                     ctx.log("Fuzzer[phoenix]: socket closed by peer");
                     logUi("!!! socket CLOSED by server");
                 }
@@ -652,7 +671,9 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
                         s.sendTextMessage("[null,\"" + ref.incrementAndGet() + "\",\"phoenix\",\"heartbeat\",{}]");
                     }
                 } catch (InterruptedException ignored) {
-                } catch (Exception ignored) { }
+                } catch (Exception e) {
+                    ctx.error(e); // surface a failed heartbeat in Burp's extension error stream
+                }
             }, "ws-fuzzer-hb");
             heartbeat.setDaemon(true);
             heartbeat.start();
@@ -810,11 +831,26 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
                     return List.of(r);
                 }
             }
-            if (!running || peerClosed || System.currentTimeMillis() >= deadline) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (!running || peerClosed || remaining <= 0) {
                 return java.util.Collections.emptyList();
             }
-            sleep(40);
+            // Block until a reply arrives (signalReply) or the window ends — no busy polling.
+            // The cap bounds the wait so a flipped running/peerClosed flag is still noticed.
+            synchronized (replySignal) {
+                try {
+                    replySignal.wait(Math.min(remaining, 500));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return java.util.Collections.emptyList();
+                }
+            }
         }
+    }
+
+    /** Wake any thread parked in waitForReply (a reply arrived, the socket closed, or we stopped). */
+    private void signalReply() {
+        synchronized (replySignal) { replySignal.notifyAll(); }
     }
 
     /** The 2nd top-level element (the ref) of a Phoenix array frame, unquoted; null if unparseable. */
@@ -956,9 +992,18 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
+    /** Re-enable Start / disable Stop (used when a run ends before its own finally block runs). */
+    private void resetControls() {
+        SwingUtilities.invokeLater(() -> {
+            startBtn.setEnabled(true);
+            stopBtn.setEnabled(false);
+        });
+    }
+
     private void stop() {
         running = false;
         closeActiveSocket();            // kill the socket now so its heartbeat/handler can't leak into the next run
+        signalReply();
         if (worker != null) worker.interrupt();
         // Reset the UI immediately so the user can retry even if the worker is wedged.
         SwingUtilities.invokeLater(() -> {
@@ -1001,24 +1046,34 @@ public final class FuzzerPanel extends JPanel implements WsContext.FuzzerSink {
     /** Intruder "Add §": wrap the selected text with the marker (or insert a pair at the caret). */
     private void wrapSelection() {
         String m = markerField.getText().isEmpty() ? "§" : markerField.getText();
-        String text = templateArea.getText();
-        int s = templateArea.getSelectionStart();
-        int e = templateArea.getSelectionEnd();
-        if (s == e) { // nothing selected: drop an empty pair at the caret
-            int caret = templateArea.getCaretPosition();
-            templateArea.setText(text.substring(0, caret) + m + m + text.substring(caret));
-            templateArea.setCaretPosition(caret + m.length());
+        // Burp editor offsets are byte indices, so splice on bytes to stay correct for non-ASCII.
+        byte[] mk = m.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] text = templateEditor.getContents().getBytes();
+        int s, e;
+        java.util.Optional<burp.api.montoya.ui.Selection> sel = templateEditor.selection();
+        if (sel.isPresent()) {
+            s = sel.get().offsets().startIndexInclusive();
+            e = sel.get().offsets().endIndexExclusive();
         } else {
-            templateArea.setText(text.substring(0, s) + m + text.substring(s, e) + m + text.substring(e));
-            templateArea.setCaretPosition(e + 2 * m.length());
+            s = e = templateEditor.caretPosition();
         }
-        templateArea.requestFocusInWindow();
+        s = Math.max(0, Math.min(s, text.length));
+        e = Math.max(s, Math.min(e, text.length));
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        out.writeBytes(java.util.Arrays.copyOfRange(text, 0, s));
+        out.writeBytes(mk);
+        out.writeBytes(java.util.Arrays.copyOfRange(text, s, e));
+        out.writeBytes(mk);
+        out.writeBytes(java.util.Arrays.copyOfRange(text, e, text.length));
+        templateEditor.setContents(ByteArray.byteArray(out.toByteArray()));
+        templateEditor.setCaretPosition(e + 2 * mk.length);
     }
 
     /** Remove every marker from the template. */
     private void clearMarkers() {
         String m = markerField.getText().isEmpty() ? "§" : markerField.getText();
-        templateArea.setText(templateArea.getText().replace(m, ""));
+        templateEditor.setContents(ByteArray.byteArray(
+                templateEditor.getContents().toString().replace(m, "")));
     }
 
     private void addResult(int n, String payload, String sentMsg, List<String> responses) {
